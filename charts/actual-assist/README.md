@@ -79,6 +79,8 @@ The Deployment uses `Recreate`. `app.replicaCount` accepts 1, or 0 for coordinat
 
 Set `env.scheduledSyncEnabled: false` to disable the background sync timer for a first rollout. It defaults to true. Startup still opens/migrates local databases and calls Actual `downloadBudget`, which may sync upstream; this flag does not create a read-only deployment. See [the deployment controls](../../docs/integrations.md#deployment-and-lifecycle-controls).
 
+Set env.scheduledSyncMode to sync-only to refresh the Actual budget without generating or applying suggestions. Set env.syncIntervalMinutes to the desired cadence. Monitor GET /health/sync separately from readiness/liveness: HTTP 503 means no successful standalone sync or the last successful sync is older than three intervals. Use consecutive probe failures to avoid transient alerts. Never use a fresh cached read as evidence of an upstream sync.
+
 ## API authorization and UI sessions
 
 Defaults are `auth.mode: legacy` and `machineApi.enabled: false`. Enable `auth.mode: enforced` before enabling machine access. Set `auth.allowedOrigins` to exact HTTPS UI origins in production. Supply `AUTH_CREDENTIALS_JSON` through the existing external Secret reference; configure explicit reader and operator identities outside Git. Do not put credentials in values files. Operator UI sessions use secure HttpOnly cookies; readers can only use read-only `/api/v1` and `/mcp` operations. All legacy API routes require the operator role in enforced mode.

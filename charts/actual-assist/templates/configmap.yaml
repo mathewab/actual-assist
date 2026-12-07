@@ -21,6 +21,7 @@ metadata:
 data:
   NODE_ENV: {{ .Values.env.nodeEnv | quote }}
   SCHEDULED_SYNC_ENABLED: {{ .Values.env.scheduledSyncEnabled | quote }}
+  SCHEDULED_SYNC_MODE: {{ .Values.env.scheduledSyncMode | quote }}
   SYNC_INTERVAL_MINUTES: {{ .Values.env.syncIntervalMinutes | quote }}
   JOB_TIMEOUT_MINUTES: {{ .Values.env.jobTimeoutMinutes | quote }}
   JOB_TIMEOUT_CHECK_INTERVAL_MINUTES: {{ .Values.env.jobTimeoutCheckIntervalMinutes | quote }}

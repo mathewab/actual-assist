@@ -82,6 +82,8 @@ export const envSchema = z
       .enum(['true', 'false'])
       .default('true')
       .transform((value) => value === 'true'),
+    SCHEDULED_SYNC_MODE: z.enum(['sync-only', 'sync-and-suggest']).default('sync-and-suggest'),
+    SYNC_MAX_AGE_MINUTES: z.coerce.number().int().min(1).optional(),
     SYNC_INTERVAL_MINUTES: z.coerce
       .number()
       .int()

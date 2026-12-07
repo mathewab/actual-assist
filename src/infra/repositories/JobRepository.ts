@@ -117,6 +117,15 @@ export class JobRepository {
     return rows.map((row) => this.mapRowToJob(row));
   }
 
+  getLastBudgetSyncSuccess(budgetId: string): Date | null {
+    const row = this.db.queryOne<{ latest: string | null }>(
+      `SELECT MAX(completed_at) AS latest FROM jobs
+       WHERE budget_id = ? AND type = 'budget_sync' AND status = 'succeeded'`,
+      [budgetId]
+    );
+    return row?.latest ? new Date(row.latest) : null;
+  }
+
   listIdsOlderThan(cutoff: Date): string[] {
     const sql = `
       SELECT id FROM jobs

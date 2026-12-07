@@ -12,6 +12,7 @@ import type { JobStep } from '../domain/entities/JobStep.js';
  * P5 (Separation of concerns): Orchestration separate from job lifecycle updates
  */
 export class JobOrchestrator {
+  private readonly activeStandaloneSyncs = new Map<string, Job>();
   private readonly scheduledRetryDelays = [60000, 300000, 900000]; // 1min, 5min, 15min
 
   constructor(
@@ -22,11 +23,21 @@ export class JobOrchestrator {
     private payeeMergeService: PayeeMergeService
   ) {}
 
-  startBudgetSyncJob(budgetId: string): { job: Job } {
-    const job = this.jobService.createJob({ budgetId, type: 'budget_sync' });
-    this.runSingleJob(job, async () => {
-      await this.syncService.syncBudget(budgetId);
+  startBudgetSyncJob(budgetId: string, trigger?: 'scheduled'): { job: Job } {
+    const active = this.activeStandaloneSyncs.get(budgetId);
+    if (active) return { job: this.jobService.getJob(active.id) };
+
+    const job = this.jobService.createJob({
+      budgetId,
+      type: 'budget_sync',
+      ...(trigger ? { metadata: { trigger } } : {}),
     });
+    this.activeStandaloneSyncs.set(budgetId, job);
+    this.runSingleJob(
+      job,
+      () => this.syncService.syncBudget(budgetId),
+      () => this.activeStandaloneSyncs.delete(budgetId)
+    );
     return { job };
   }
 
@@ -152,7 +163,7 @@ export class JobOrchestrator {
     return { job };
   }
 
-  private runSingleJob(job: Job, fn: () => Promise<void>): void {
+  private runSingleJob(job: Job, fn: () => Promise<void>, finished?: () => void): void {
     setImmediate(async () => {
       try {
         this.jobService.markJobRunning(job.id);
@@ -161,7 +172,9 @@ export class JobOrchestrator {
       } catch (error) {
         const reason = this.formatFailureReason(error);
         logger.error('Job execution failed', { jobId: job.id, error: reason });
-        this.jobService.markJobFailed(job.id, reason);
+        this.jobService.markJobFailedIfActive(job.id, reason);
+      } finally {
+        finished?.();
       }
     });
   }

@@ -34,6 +34,7 @@ import { JobTimeoutService } from './services/JobTimeoutService.js';
 import { PayeeMergeService } from './services/PayeeMergeService.js';
 import { createApiRouter } from './api/index.js';
 import { createErrorHandler, notFoundHandler } from './api/errorHandler.js';
+import { getSyncHealth } from './api/syncHealth.js';
 import { startScheduler } from './scheduler/SyncScheduler.js';
 import { SyncScheduler } from './scheduler/SyncScheduler.js';
 import { IntegrationService } from './services/IntegrationService.js';
@@ -172,6 +173,19 @@ app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Monitoring only: never make liveness/readiness depend on upstream sync freshness.
+app.get('/health/sync', (_req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const latest = jobRepo.getLastBudgetSyncSuccess(env.ACTUAL_SYNC_ID || env.ACTUAL_BUDGET_ID);
+    const maxAgeMinutes = env.SYNC_MAX_AGE_MINUTES ?? env.SYNC_INTERVAL_MINUTES * 3;
+    const status = getSyncHealth(latest, maxAgeMinutes);
+    return res.status(status === 'fresh' ? 200 : 503).json({ status });
+  } catch {
+    return res.status(503).json({ status: 'unavailable' });
+  }
+});
+
 // Readiness endpoint
 app.get('/ready', async (_req: Request, res: Response) => {
   try {
@@ -255,7 +269,11 @@ const server = app.listen(env.PORT, () => {
   });
 
   // Start periodic sync scheduler if interval is configured
-  if (startScheduler(env, jobOrchestrator, env.ACTUAL_BUDGET_ID)) {
+  const scheduledBudgetId =
+    env.SCHEDULED_SYNC_MODE === 'sync-only'
+      ? env.ACTUAL_SYNC_ID || env.ACTUAL_BUDGET_ID
+      : env.ACTUAL_BUDGET_ID;
+  if (startScheduler(env, jobOrchestrator, scheduledBudgetId)) {
     loggerInstance.info('Periodic sync scheduler enabled', {
       intervalMinutes: env.SYNC_INTERVAL_MINUTES,
     });

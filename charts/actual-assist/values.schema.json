@@ -29,6 +29,9 @@
       "properties": {
         "scheduledSyncEnabled": {
           "type": "boolean"
+        },
+        "scheduledSyncMode": {
+          "enum": ["sync-and-suggest", "sync-only"]
         }
       }
     },

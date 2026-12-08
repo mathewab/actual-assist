@@ -136,7 +136,10 @@ Optional (defaults are enforced by `src/infra/env.ts`):
 - `NODE_ENV`: `development` | `production` | `test`
 - `LOG_LEVEL`: `error` | `warn` | `info` | `debug`
 - `LOG_FILE`: Optional log file path
-- `SYNC_INTERVAL_MINUTES`: Interval for scheduled sync+suggest jobs (default: `360`)
+- `SYNC_INTERVAL_MINUTES`: Elapsed minutes between scheduled jobs (default: `360`, checked once a minute).
+- `SCHEDULED_SYNC_ENABLED`: Enable the scheduler (default: `true`).
+- `SCHEDULED_SYNC_MODE`: `sync-only` refreshes Actual without generating suggestions; default `sync-and-suggest` preserves the existing workflow. Actual sync can push pending local edits as well as pull updates.
+- `SYNC_MAX_AGE_MINUTES`: Maximum age of a successful standalone Sync Budget job before `GET /health/sync` returns 503 (default: three sync intervals). Monitor this separately from liveness/readiness. A never-synced budget returns 503 until a standalone job succeeds; allow startup grace in the monitor. Successful combined suggestion jobs or reads do not satisfy this check.
 - `JOB_TIMEOUT_MINUTES`: Minutes before a job is marked failed (default: `60`)
 - `JOB_TIMEOUT_CHECK_INTERVAL_MINUTES`: How often to scan for timed-out jobs (default: `5`)
 - `RATE_LIMIT_WINDOW_MS`: API rate limit window (default: `60000`)

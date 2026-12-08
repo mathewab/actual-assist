@@ -11,6 +11,7 @@ import type { Env } from '../infra/env.js';
 export class SyncScheduler {
   private task: ScheduledTask | null = null;
   private isPaused = false;
+  private nextRunAt = 0;
   private static instance: SyncScheduler | null = null;
 
   constructor(
@@ -57,23 +58,18 @@ export class SyncScheduler {
       return;
     }
 
-    // Create cron expression: run every N minutes
-    // For intervals > 59 minutes, we need to handle differently
-    let cronExpression: string;
-    if (intervalMinutes <= 59) {
-      cronExpression = `*/${intervalMinutes} * * * *`;
-    } else {
-      // For longer intervals, run every hour and check internally
-      cronExpression = '0 * * * *'; // Every hour on the hour
-    }
-
-    this.task = cron.schedule(cronExpression, async () => {
+    // Check each minute, then gate on elapsed time. A cron step alone cannot
+    // express intervals such as 90 minutes, or even 45 minutes across hour boundaries.
+    this.nextRunAt = Date.now() + intervalMinutes * 60_000;
+    this.task = cron.schedule('* * * * *', async () => {
+      if (Date.now() < this.nextRunAt || this.isPaused) return;
+      this.nextRunAt = Date.now() + intervalMinutes * 60_000;
       await this.runSync();
     });
 
     logger.info('SyncScheduler started', {
       intervalMinutes,
-      cronExpression,
+      mode: this.env.SCHEDULED_SYNC_MODE,
       budgetId: this.budgetId,
     });
   }
@@ -93,15 +89,12 @@ export class SyncScheduler {
    * Enqueue scheduled sync+suggest job
    */
   private async runSync(): Promise<void> {
-    if (this.isPaused) {
-      logger.info('Periodic sync skipped - scheduler is paused');
-      return;
-    }
-
     try {
-      logger.info('Periodic sync starting', { budgetId: this.budgetId });
-      this.jobOrchestrator.startScheduledSyncAndSuggestJob(this.budgetId);
-      logger.info('Periodic sync job enqueued', { budgetId: this.budgetId });
+      const result =
+        this.env.SCHEDULED_SYNC_MODE === 'sync-only'
+          ? this.jobOrchestrator.startBudgetSyncJob(this.budgetId, 'scheduled')
+          : this.jobOrchestrator.startScheduledSyncAndSuggestJob(this.budgetId);
+      logger.info('Periodic sync job requested', { jobId: result.job.id });
     } catch (error) {
       logger.error('Failed to enqueue periodic sync job', {
         budgetId: this.budgetId,

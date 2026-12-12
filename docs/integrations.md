@@ -84,3 +84,5 @@ Authentication is a deliberate configuration migration. Verify exact-SHA tests a
 The chart enforces one replica (or zero for maintenance) and uses `Recreate`. `storage.existingClaim` can select a pre-provisioned PVC without removing the original chart-owned PVC. The external claim must have no other writer; Recreate does not fence manual pods or other deployments. Storage recovery policy remains an operator decision; do not delete caches or claims as an authentication migration step.
 
 `SCHEDULED_SYNC_ENABLED=false` (chart `env.scheduledSyncEnabled`) disables only the app's scheduled sync timer. It does not disable startup download/migration/synchronization, SDK services, or manually requested operator actions. Existing scheduling behavior is unchanged: intervals above 59 minutes currently schedule hourly. Keep previous chart/image references and review compatibility before rollback; a prior crash-looping image is not a recovery guarantee.
+
+For explicit per-credential transaction creation, see [Scoped MCP transaction writes](mcp-transaction-writes.md). All existing credentials stay read-only on MCP unless granted allowed account IDs.

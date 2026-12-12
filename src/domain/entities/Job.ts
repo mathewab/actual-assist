@@ -4,6 +4,7 @@
  */
 export type JobType =
   | 'integration_read'
+  | 'integration_transaction_create'
   | 'budget_sync'
   | 'suggestions_generate'
   | 'sync_and_suggest'

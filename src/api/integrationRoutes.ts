@@ -1,4 +1,8 @@
 import { type HttpAuth, principalOf } from '../auth/httpAuth.js';
+import {
+  createTransactionInput,
+  type TransactionWriteService,
+} from '../services/TransactionWriteService.js';
 import { permits } from '../auth/principals.js';
 import express, { Router, type ErrorRequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -15,6 +19,7 @@ export interface IntegrationOptions {
   enabled: boolean;
   auth: HttpAuth;
   version: string;
+  writer?: Pick<TransactionWriteService, 'create'>;
 }
 
 /** Stateless MCP transports have request lifetimes; the injected budget service has a process lifetime. */
@@ -77,6 +82,46 @@ export function createIntegrationRouter(
           try {
             if (!permits(principalOf(res), 'budget:read')) throw new Error('Forbidden');
             const result = await service.read(collection, input, 'mcp', principalOf(res).id);
+            return {
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+              structuredContent: result,
+            };
+          } catch (error) {
+            const safe = integrationError(error);
+            return {
+              isError: true,
+              content: [
+                { type: 'text', text: JSON.stringify({ error: safe.code, message: safe.message }) },
+              ],
+            };
+          }
+        }
+      );
+    }
+    const writer = options.writer;
+    const principal = principalOf(res);
+    const canCreate = () =>
+      res.locals.bearerAuthenticated === true &&
+      !!principal &&
+      permits(principal, 'transaction:create');
+    if (writer && canCreate()) {
+      server.registerTool(
+        'create_transaction',
+        {
+          description:
+            'Create one uncleared budget transaction. Obtain user approval of the exact details first. Use only existing payee and category IDs, and reuse the same request ID on retry. No bank action.',
+          inputSchema: createTransactionInput,
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
+        async (input) => {
+          try {
+            if (!canCreate()) throw new Error('Forbidden');
+            const result = await writer.create(principal, input);
             return {
               content: [{ type: 'text', text: JSON.stringify(result) }],
               structuredContent: result,

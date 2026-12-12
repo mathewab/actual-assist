@@ -193,6 +193,7 @@ export function createHttpAuth(options: AuthOptions) {
         return;
       }
       res.locals.principal = principal;
+      res.locals.bearerAuthenticated = true;
     } else {
       const session = sessionFor(req);
       if (!session) {

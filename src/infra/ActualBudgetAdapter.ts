@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import api from '@actual-app/api';
 import { SerialQueue } from './SerialQueue.js';
 import { ActualBudgetError } from '../domain/errors.js';
@@ -5,6 +6,21 @@ import { logger } from './logger.js';
 import type { Env } from './env.js';
 import type { Transaction, Category } from '../domain/entities/BudgetSnapshot.js';
 import type { Template } from '@actual-app/core/types/models/templates';
+
+type MachineTransaction = {
+  accountId: string;
+  date: string;
+  amountMinor: number;
+  payeeId: string;
+  categoryId: string;
+  notes?: string;
+};
+
+export type MachineTransactionResult =
+  | { transactionId: string; replayed: boolean }
+  | {
+      error: 'INVALID_TARGET' | 'POSSIBLE_DUPLICATE' | 'CHECK_REQUIRED' | 'SYNC_PENDING';
+    };
 
 type ActualAccount = {
   id: string;
@@ -158,6 +174,7 @@ export interface CategorizedPayee {
 export class ActualBudgetAdapter {
   private env: Env;
   private initialized = false;
+  private sdk: Awaited<ReturnType<typeof api.init>> | undefined;
   private session = new SerialQueue();
 
   async initialize(): Promise<void> {
@@ -233,6 +250,96 @@ export class ActualBudgetAdapter {
     return this.session.run(() => this.findOrCreatePayeeWithinSession(name));
   }
 
+  createMachineTransaction(
+    input: MachineTransaction,
+    operationId: string,
+    allowCreate: boolean
+  ): Promise<MachineTransactionResult> {
+    return this.session.run(async () => {
+      this.ensureInitialized();
+      const marker = `actual-assist-mcp:${operationId}`;
+      type Candidate = ActualTransaction & { imported_id?: string | null };
+      const readDay = () =>
+        api.getTransactions(input.accountId, input.date, input.date) as Promise<Candidate[]>;
+      const matches = (row: Candidate) =>
+        row.amount === input.amountMinor &&
+        row.payee === input.payeeId &&
+        row.category === input.categoryId &&
+        !row.transfer_id &&
+        (row.notes ?? '') === (input.notes ?? '');
+
+      await this.syncWithinSession();
+      let day = await readDay();
+      const prior = day.filter((row) => row.imported_id === marker);
+      if (prior.length === 1 && matches(prior[0])) {
+        return { transactionId: prior[0].id, replayed: true };
+      }
+      if (prior.length > 0 || !allowCreate) return { error: 'CHECK_REQUIRED' };
+
+      const [accounts, payees, categories] = await Promise.all([
+        api.getAccounts() as Promise<ActualAccount[]>,
+        api.getPayees() as Promise<ActualPayee[]>,
+        api.getCategories() as Promise<ActualCategory[]>,
+      ]);
+      if (
+        !accounts.some((row) => row.id === input.accountId && !row.closed && !row.offbudget) ||
+        !payees.some((row) => row.id === input.payeeId && !row.transfer_acct) ||
+        !categories.some((row) => row.id === input.categoryId && !row.hidden)
+      )
+        return { error: 'INVALID_TARGET' };
+
+      if (
+        day.some(
+          (row) =>
+            row.amount === input.amountMinor &&
+            (row.payee === input.payeeId || row.imported_id != null)
+        )
+      ) {
+        return { error: 'POSSIBLE_DUPLICATE' };
+      }
+
+      try {
+        // Pinned SDK adapter contract: unlike addTransactions this does not run
+        // rules. Never expose the generic command or accept its shape from MCP.
+        if (!this.sdk) return { error: 'CHECK_REQUIRED' };
+        const inserted = await this.sdk.send('transactions-batch-update', {
+          added: [
+            {
+              id: randomUUID(),
+              account: input.accountId,
+              date: input.date,
+              amount: input.amountMinor,
+              payee: input.payeeId,
+              category: input.categoryId,
+              notes: input.notes,
+              cleared: false,
+              imported_id: marker,
+              sort_order: Date.now(),
+            },
+          ],
+          runTransfers: false,
+          learnCategories: false,
+        });
+        if (inserted.added.length !== 1 || inserted.updated.length || inserted.deleted.length) {
+          return { error: 'CHECK_REQUIRED' };
+        }
+        day = await readDay();
+      } catch {
+        return { error: 'CHECK_REQUIRED' };
+      }
+      const saved = day.filter((row) => row.imported_id === marker);
+      if (saved.length !== 1 || !matches(saved[0])) return { error: 'CHECK_REQUIRED' };
+      try {
+        await this.syncWithinSession();
+        const confirmed = (await readDay()).filter((row) => row.imported_id === marker);
+        if (confirmed.length !== 1 || !matches(confirmed[0])) return { error: 'CHECK_REQUIRED' };
+      } catch {
+        return { error: 'SYNC_PENDING' };
+      }
+      return { transactionId: saved[0].id, replayed: false };
+    });
+  }
+
   async sync(): Promise<void> {
     return this.session.run(() => this.syncWithinSession());
   }
@@ -278,7 +385,7 @@ export class ActualBudgetAdapter {
   private async initializeWithinSession(): Promise<void> {
     if (this.initialized) return;
     try {
-      await api.init({
+      this.sdk = await api.init({
         dataDir: this.env.DATA_DIR,
         serverURL: this.env.ACTUAL_SERVER_URL,
         password: this.env.ACTUAL_PASSWORD,

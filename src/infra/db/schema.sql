@@ -194,3 +194,10 @@ CREATE TABLE IF NOT EXISTS payee_merge_hidden_groups (
   hidden_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (budget_id, group_hash)
 );
+
+-- Claim each client request before attempting a non-transactional SDK operation.
+CREATE TABLE IF NOT EXISTS integration_transaction_requests (
+  operation_id TEXT PRIMARY KEY,
+  payload_hash TEXT NOT NULL,
+  transaction_id TEXT
+);

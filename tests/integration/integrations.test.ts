@@ -12,6 +12,9 @@ import type { Job } from '../../src/domain/entities/Job.js';
 
 const token = 'fixture-only-token-for-isolated-tests';
 const headers = { Authorization: `Bearer ${token}` };
+const writeToken = 'fixture-write-token-for-isolated-tests';
+const operatorToken = 'fixture-operator-token-for-isolated-tests';
+const writeAccount = 'b3c21fa1-c4d7-4e78-9243-ea941d644468';
 const servers: Server[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -50,29 +53,78 @@ function fixture() {
 }
 async function start(enabled = true) {
   const f = fixture();
+  const writer = {
+    create: vi.fn(async () => ({
+      transactionId: 'fixture',
+      replayed: false,
+      status: 'synced' as const,
+      jobId: 'job',
+    })),
+  };
   const app = express();
   const auth = createHttpAuth({
     mode: 'enforced',
     origins: ['http://fixture.invalid'],
     secureCookie: false,
     ttlSeconds: 3600,
-    provider: new StaticCredentialProvider([{ id: 'reader', role: 'reader', token }]),
+    provider: new StaticCredentialProvider([
+      { id: 'reader', role: 'reader', token },
+      {
+        id: 'writer',
+        role: 'reader',
+        token: writeToken,
+        transactionCreateAccounts: [writeAccount],
+      },
+      { id: 'operator', role: 'operator', token: operatorToken },
+    ]),
     audit: () => {},
   });
   mountAccessBoundary(
     app,
     auth,
-    createIntegrationRouter(f.service, { enabled, auth, version: 'test' })
+    createIntegrationRouter(f.service, { enabled, auth, version: 'test', writer })
   );
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing test listener');
-  return { ...f, url: `http://127.0.0.1:${address.port}` };
+  return { ...f, writer, url: `http://127.0.0.1:${address.port}` };
 }
 
 describe('authenticated REST and MCP', () => {
+  it('requires an explicit write grant; a read or UI operator token cannot invoke it', async () => {
+    const fixture = await start();
+    const input = {
+      accountId: writeAccount,
+      payeeId: '576157c6-193a-42cc-a302-e23d60fb4048',
+      categoryId: 'b1e24898-52cc-4b84-b84d-54566541a6ee',
+      requestId: '97b2a5bc-ba91-475d-b65f-f94d5ee7afe1',
+      amountMinor: -1234,
+      date: '2026-12-12',
+    };
+    for (const credential of [token, operatorToken, writeToken]) {
+      const client = new Client({ name: 'fixture', version: '1' });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(fixture.url + '/mcp'), {
+          requestInit: { headers: { Authorization: 'Bearer ' + credential } },
+        })
+      );
+      try {
+        const visible = (await client.listTools()).tools.map((tool) => tool.name);
+        expect(visible.includes('create_transaction')).toBe(credential === writeToken);
+        const result = await client.callTool({ name: 'create_transaction', arguments: input });
+        expect(Boolean(result.isError)).toBe(credential !== writeToken);
+      } finally {
+        await client.close();
+      }
+    }
+    expect(fixture.writer.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'writer', transactionCreateAccounts: [writeAccount] }),
+      input
+    );
+  });
+
   it('defaults to a disabled, closed surface', async () => {
     const f = await start(false);
     expect((await fetch(`${f.url}/api/v1/accounts`, { headers })).status).toBe(404);

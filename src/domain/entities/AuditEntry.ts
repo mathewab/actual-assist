@@ -17,6 +17,8 @@ export type AuditEventType =
   | 'auth_logout'
   | 'integration_read'
   | 'integration_read_failed'
+  | 'integration_transaction_create'
+  | 'integration_transaction_create_failed'
   | 'snapshot_created'
   | 'suggestions_generated'
   | 'suggestions_generated_diff'

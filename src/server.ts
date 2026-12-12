@@ -15,6 +15,8 @@ import { runMigrations } from './infra/migrations.js';
 import { ActualBudgetAdapter } from './infra/ActualBudgetAdapter.js';
 import { createAIAdapter } from './infra/ai/createAIAdapter.js';
 import { SuggestionRepository } from './infra/repositories/SuggestionRepository.js';
+import { TransactionRequestRepository } from './infra/repositories/TransactionRequestRepository.js';
+import { TransactionWriteService } from './services/TransactionWriteService.js';
 import { AuditRepository } from './infra/repositories/AuditRepository.js';
 import { PayeeCacheRepository } from './infra/repositories/PayeeCacheRepository.js';
 import { PayeeMergeClusterRepository } from './infra/repositories/PayeeMergeClusterRepository.js';
@@ -140,6 +142,13 @@ mountAccessBoundary(
     enabled: env.MACHINE_API_ENABLED,
     auth,
     version: packageInfo.version,
+    writer: new TransactionWriteService(
+      actualBudget,
+      new TransactionRequestRepository(db),
+      auditRepo,
+      jobService,
+      env.ACTUAL_BUDGET_ID
+    ),
   })
 );
 

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import console from 'node:console';
+import process from 'node:process';
+import { clearTimeout, setTimeout } from 'node:timers';
+import { URL } from 'node:url';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -59,7 +63,7 @@ for (const dir of paths) await mkdir(dir, { recursive: true });
 let bootstrap;
 for (let i = 0; i < 100; i++) {
   try {
-    bootstrap = await fetch(url + '/account/bootstrap', {
+    bootstrap = await globalThis.fetch(url + '/account/bootstrap', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ password }),

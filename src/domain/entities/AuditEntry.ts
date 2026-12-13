@@ -19,6 +19,8 @@ export type AuditEventType =
   | 'integration_read_failed'
   | 'integration_transaction_create'
   | 'integration_transaction_create_failed'
+  | 'integration_transaction_mutation'
+  | 'integration_transaction_mutation_failed'
   | 'snapshot_created'
   | 'suggestions_generated'
   | 'suggestions_generated_diff'

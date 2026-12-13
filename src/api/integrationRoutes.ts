@@ -1,9 +1,13 @@
 import { type HttpAuth, principalOf } from '../auth/httpAuth.js';
 import {
   createTransactionInput,
+  deleteTransactionInput,
+  transactionTargetInput,
+  undoTransactionInput,
+  updateTransactionInput,
   type TransactionWriteService,
 } from '../services/TransactionWriteService.js';
-import { permits } from '../auth/principals.js';
+import { permits, type TransactionPermission } from '../auth/principals.js';
 import express, { Router, type ErrorRequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -19,7 +23,8 @@ export interface IntegrationOptions {
   enabled: boolean;
   auth: HttpAuth;
   version: string;
-  writer?: Pick<TransactionWriteService, 'create'>;
+  writer?: Pick<TransactionWriteService, 'create'> &
+    Partial<Pick<TransactionWriteService, 'mutate' | 'preview'>>;
 }
 
 /** Stateless MCP transports have request lifetimes; the injected budget service has a process lifetime. */
@@ -137,6 +142,78 @@ export function createIntegrationRouter(
           }
         }
       );
+    }
+    const hasGrant = (permission: TransactionPermission) =>
+      res.locals.bearerAuthenticated === true && !!principal && permits(principal, permission);
+    const writeResult = async (operation: () => Promise<object>) => {
+      try {
+        const result = await operation();
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          structuredContent: result as Record<string, unknown>,
+        };
+      } catch (error) {
+        const safe = integrationError(error);
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({ error: safe.code, message: safe.message }),
+            },
+          ],
+        };
+      }
+    };
+    const actions = [
+      [
+        'update',
+        updateTransactionInput,
+        'Update the explicitly approved fields of one eligible transaction.',
+      ],
+      [
+        'delete',
+        deleteTransactionInput,
+        'Delete one eligible transaction the user explicitly reviewed and approved.',
+      ],
+      [
+        'undo',
+        undoTransactionInput,
+        'Undo this client’s own unchanged uncleared MCP create, using its original request ID.',
+      ],
+    ] as const;
+    if (writer?.preview && actions.some(([action]) => hasGrant(`transaction:${action}`))) {
+      server.registerTool(
+        'preview_transaction',
+        {
+          description:
+            'Read an eligible transaction and its revision from the budget cache before requesting user approval for a write.',
+          inputSchema: transactionTargetInput,
+          annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+        },
+        (input) => writeResult(() => writer.preview!(principal, input))
+      );
+    }
+    if (writer?.mutate) {
+      for (const [action, schema, description] of actions) {
+        if (!hasGrant(`transaction:${action}`)) continue;
+        server.registerTool(
+          `${action}_transaction`,
+          {
+            description:
+              description +
+              ' Preview and show the exact change to the user first; use the same request ID only for an identical retry. No bank action.',
+            inputSchema: schema,
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: true,
+              openWorldHint: false,
+            },
+          },
+          (input: unknown) => writeResult(() => writer.mutate!(principal, action, input))
+        );
+      }
     }
     res.on('close', () => {
       void server.close().catch(() => undefined);

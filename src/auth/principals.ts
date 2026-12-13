@@ -1,14 +1,30 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
-export type Permission = 'budget:read' | 'app:operate' | 'ui:session' | 'transaction:create';
+export const transactionGrants = {
+  'transaction:create': 'transactionCreateAccounts',
+  'transaction:update': 'transactionUpdateAccounts',
+  'transaction:delete': 'transactionDeleteAccounts',
+  'transaction:undo': 'transactionUndoAccounts',
+} as const;
+export type TransactionPermission = keyof typeof transactionGrants;
+export type Permission = 'budget:read' | 'app:operate' | 'ui:session' | TransactionPermission;
 export interface Principal {
   id: string;
   role: 'reader' | 'operator';
   transactionCreateAccounts?: readonly string[];
+  transactionUpdateAccounts?: readonly string[];
+  transactionDeleteAccounts?: readonly string[];
+  transactionUndoAccounts?: readonly string[];
 }
 export function permits(principal: Principal, permission: Permission): boolean {
-  if (permission === 'transaction:create') return !!principal.transactionCreateAccounts?.length;
+  if (
+    permission === 'transaction:create' ||
+    permission === 'transaction:update' ||
+    permission === 'transaction:delete' ||
+    permission === 'transaction:undo'
+  )
+    return !!principal[transactionGrants[permission]]?.length;
   return permission === 'budget:read' || principal.role === 'operator';
 }
 
@@ -23,6 +39,9 @@ export const credentialsSchema = z
       token: z.string().min(32).max(512),
       role: z.enum(['reader', 'operator']),
       transactionCreateAccounts: z.array(z.uuid()).min(1).max(100).optional(),
+      transactionUndoAccounts: z.array(z.uuid()).min(1).max(100).optional(),
+      transactionDeleteAccounts: z.array(z.uuid()).min(1).max(100).optional(),
+      transactionUpdateAccounts: z.array(z.uuid()).min(1).max(100).optional(),
     })
   )
   .max(100)
@@ -38,8 +57,8 @@ export type Credential = z.infer<typeof credentialsSchema>[number];
 export class StaticCredentialProvider implements AuthenticationProvider {
   private credentials: Array<{ principal: Principal; hash: Buffer }>;
   constructor(credentials: Credential[]) {
-    this.credentials = credentials.map(({ id, role, token, transactionCreateAccounts }) => ({
-      principal: { id, role, transactionCreateAccounts },
+    this.credentials = credentials.map(({ token, ...principal }) => ({
+      principal,
       hash: createHash('sha256').update(token).digest(),
     }));
   }

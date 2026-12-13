@@ -5,6 +5,15 @@ import { ActualBudgetError } from '../domain/errors.js';
 import { logger } from './logger.js';
 import type { Env } from './env.js';
 import type { Transaction, Category } from '../domain/entities/BudgetSnapshot.js';
+import {
+  createPayloadHash,
+  isOrdinaryTransaction,
+  transactionRevision,
+  type ExistingMutation,
+  type ExistingTransaction,
+  type MutationError,
+  type TransactionTarget,
+} from '../domain/transactionMutations.js';
 import type { Template } from '@actual-app/core/types/models/templates';
 
 type MachineTransaction = {
@@ -337,6 +346,162 @@ export class ActualBudgetAdapter {
         return { error: 'SYNC_PENDING' };
       }
       return { transactionId: saved[0].id, replayed: false };
+    });
+  }
+
+  private async getMachineTransaction(id: string): Promise<ExistingTransaction | undefined> {
+    const { data } = (await api.aqlQuery(
+      api.q('transactions').filter({ id }).select('*').options({ splits: 'grouped' })
+    )) as AqlResult<ExistingTransaction>;
+    return data.length === 1 ? data[0] : undefined;
+  }
+
+  private async isOpenBudgetAccount(id: string): Promise<boolean> {
+    const accounts = (await api.getAccounts()) as ActualAccount[];
+    return accounts.some((row) => row.id === id && !row.closed && !row.offbudget);
+  }
+
+  previewMachineTransaction(input: TransactionTarget) {
+    return this.session.run(async () => {
+      this.ensureInitialized();
+      const row = await this.getMachineTransaction(input.transactionId);
+      if (
+        !row ||
+        row.account !== input.accountId ||
+        row.date !== input.date ||
+        !isOrdinaryTransaction(row) ||
+        !(await this.isOpenBudgetAccount(input.accountId))
+      )
+        return { error: 'INVALID_TARGET' } as const;
+      return {
+        transactionId: row.id,
+        accountId: row.account,
+        revision: transactionRevision(row),
+        date: row.date,
+        amountMinor: row.amount,
+        payeeId: row.payee ?? null,
+        categoryId: row.category ?? null,
+        notes: row.notes ?? null,
+        cleared: row.cleared,
+      };
+    });
+  }
+
+  mutateMachineTransaction(
+    input: ExistingMutation
+  ): Promise<{ transactionId: string; replayed: boolean } | { error: MutationError }> {
+    return this.session.run(async () => {
+      this.ensureInitialized();
+      await this.syncWithinSession();
+      const row = await this.getMachineTransaction(input.transactionId);
+      if (
+        !row ||
+        row.account !== input.accountId ||
+        row.date !== input.date ||
+        !isOrdinaryTransaction(row) ||
+        !(await this.isOpenBudgetAccount(input.accountId))
+      )
+        return { error: 'INVALID_TARGET' };
+      if (transactionRevision(row) !== input.revision) return { error: 'STALE_TRANSACTION' };
+      if (
+        input.original &&
+        (row.cleared !== false ||
+          row.imported_id !== `actual-assist-mcp:${input.original.operationId}` ||
+          createPayloadHash(
+            row.account,
+            row.date,
+            row.amount,
+            row.payee,
+            row.category,
+            row.notes
+          ) !== input.original.payloadHash)
+      )
+        return { error: 'STALE_TRANSACTION' };
+      const patch = input.patch;
+      const fields = {
+        ...(patch?.date !== undefined ? { date: patch.date } : {}),
+        ...(patch?.amountMinor !== undefined ? { amount: patch.amountMinor } : {}),
+        ...(patch?.payeeId !== undefined ? { payee: patch.payeeId } : {}),
+        ...(patch?.categoryId !== undefined ? { category: patch.categoryId } : {}),
+        ...(patch?.notes !== undefined ? { notes: patch.notes } : {}),
+      };
+      const payees = (await api.getPayees()) as ActualPayee[];
+      if (
+        [row.payee, patch?.payeeId].some(
+          (id) => id && !payees.some((payee) => payee.id === id && !payee.transfer_acct)
+        )
+      )
+        return { error: 'INVALID_TARGET' };
+      if (patch?.categoryId) {
+        const categories = (await api.getCategories()) as ActualCategory[];
+        if (!categories.some(({ id, hidden }) => id === patch.categoryId && !hidden))
+          return { error: 'INVALID_TARGET' };
+      }
+      const newDate = patch?.date ?? row.date;
+      const newAmount = patch?.amountMinor ?? row.amount;
+      const newPayee = patch?.payeeId ?? row.payee;
+      if (newDate !== row.date || newAmount !== row.amount || newPayee !== row.payee) {
+        const day = (await api.getTransactions(
+          input.accountId,
+          newDate,
+          newDate
+        )) as ExistingTransaction[];
+        if (
+          day.some(
+            (other) =>
+              other.id !== row.id &&
+              other.amount === newAmount &&
+              (other.payee === newPayee || other.imported_id != null)
+          )
+        ) {
+          return { error: 'POSSIBLE_DUPLICATE' };
+        }
+      }
+      if (!this.sdk) return { error: 'CHECK_REQUIRED' };
+      const expected = { ...row, ...fields };
+      const matches = async () => {
+        const current = await this.getMachineTransaction(row.id);
+        if (!patch) return !current;
+        if (!current || !isOrdinaryTransaction(current)) return false;
+        return (
+          current.account === expected.account &&
+          current.date === expected.date &&
+          current.amount === expected.amount &&
+          current.payee === expected.payee &&
+          current.category === expected.category &&
+          (current.notes ?? '') === (expected.notes ?? '') &&
+          current.cleared === expected.cleared &&
+          current.imported_id === expected.imported_id
+        );
+      };
+      try {
+        // The pinned adapter only sends one fixed update or deletion, with no
+        // automatic transfer or rule-learning edits.
+        const result = await this.sdk.send('transactions-batch-update', {
+          ...(patch ? { updated: [{ id: row.id, ...fields }] } : { deleted: [{ id: row.id }] }),
+          runTransfers: false,
+          learnCategories: false,
+        });
+        const expectedResults = patch ? result.updated : result.deleted;
+        const unexpected = patch ? result.deleted : result.updated;
+        if (
+          expectedResults.length !== 1 ||
+          expectedResults[0].id !== row.id ||
+          unexpected.length ||
+          result.added.length ||
+          !(await matches())
+        )
+          return { error: 'CHECK_REQUIRED' };
+      } catch {
+        return { error: 'CHECK_REQUIRED' };
+      }
+      try {
+        await this.syncWithinSession();
+        if (!(await matches())) return { error: 'CHECK_REQUIRED' };
+      } catch {
+        return { error: 'SYNC_PENDING' };
+      }
+      return { transactionId: row.id, replayed: false };
     });
   }
 
